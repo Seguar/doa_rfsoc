@@ -48,7 +48,7 @@ module ADCRAMcapture #(parameter DWIDTH = 256, parameter MEM_SIZE_BYTES = 65536)
   assign bram_clk = axis_clk;
   assign bram_rst = ~axis_aresetn;
   assign CAP_AXIS_tready = 1'b1;
-  assign trig_cap_posedge = ~trig_cap_p[TRIGCAP_HI] & trig_cap_p[TRIGCAP_HI-1];
+  wire trig_cap_posedge = ~trig_cap_p[TRIGCAP_HI] & trig_cap_p[TRIGCAP_HI-1];
  
   //sync trig_cap to cap_clk and add bit for rising pulse detect
   always @(posedge axis_clk) begin
@@ -59,29 +59,26 @@ module ADCRAMcapture #(parameter DWIDTH = 256, parameter MEM_SIZE_BYTES = 65536)
     end
   end
 
-  //BRAM Port B address control
+  // Data, byte enables and byte address are registered together. A gap in
+  // TVALID must neither consume a slot nor overwrite the last valid word.
   always @(posedge axis_clk) begin
-    bram_wdata <= CAP_AXIS_tdata;  // pipline registers for in data to bram and passthrough outputs
+    bram_wdata <= CAP_AXIS_tdata;
     if (~axis_aresetn) begin
       bram_addr <= 0;
       bram_we   <= 0;
       bram_en   <= 0;
-    end else begin
-      if (trig_cap_posedge) begin
-        bram_addr <= 0;
-        bram_we   <= CAP_AXIS_tvalid ? {DWIDTH/8{1'b1}} : {DWIDTH/8{1'b0}};
-        bram_en   <= 1'b1;
+    end else if (trig_cap_posedge) begin
+      bram_addr <= 0;
+      bram_we   <= {DWIDTH/8{CAP_AXIS_tvalid}};
+      bram_en   <= 1'b1;
+    end else if (bram_en) begin
+      if (|bram_we && bram_addr == CAP_SIZE - ADDR_INC) begin
+        bram_we <= 0;
+        bram_en <= 0;
       end else begin
-        if (bram_en && CAP_AXIS_tvalid) begin
-          if (bram_addr < (CAP_SIZE-ADDR_INC)) begin
-            bram_addr <= bram_addr + ADDR_INC;
-            bram_we   <= {DWIDTH/8{1'b1}};
-            bram_en   <= 1'b1;
-          end else begin
-            bram_we <= {DWIDTH/8{1'b0}};
-            bram_en <= 1'b0;
-          end
-        end
+        if (|bram_we)
+          bram_addr <= bram_addr + ADDR_INC;
+        bram_we <= {DWIDTH/8{CAP_AXIS_tvalid}};
       end
     end
   end

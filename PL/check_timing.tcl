@@ -3,19 +3,17 @@
 # SPDX-License-Identifier: MIT
 # ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- --
 
-set overlay_name [lindex $argv 0]
-set design_name [lindex $argv 0]
-
-set fd [open ./${overlay_name}/${overlay_name}.runs/impl_1/${design_name}_wrapper_timing_summary_routed.rpt r]
+set report build/vivado/doa_mts.runs/impl_1/doa_mts_wrapper_timing_summary_routed.rpt
+set fd [open $report r]
 set timing_met 0
-while { [gets $fd line] >= 0 } {
-    if [string match {All user specified timing constraints are met.} $line]  { 
+while {[gets $fd line] >= 0} {
+    if {[string trim $line] eq "All user specified timing constraints are met."} {
         set timing_met 1
         break
     }
 }
-if {$timing_met == 0} {
-    puts "ERROR: ${overlay_name} bitstream generation does not meet timing."
-    exit 1
+close $fd
+if {!$timing_met} {
+    error "Timing check failed. Inspect $report before using this build"
 }
 puts "Timing constraints are met."

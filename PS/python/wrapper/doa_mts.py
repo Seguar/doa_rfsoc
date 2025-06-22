@@ -21,6 +21,10 @@ RFSOC4X2_LMK_FREQ = 500.0
 RFSOC4X2_LMX_FREQ = 500.0
 RFSOC4X2_DAC_TILES = 0b0101
 RFSOC4X2_ADC_TILES = 0b0101
+SAMPLE_RATE = 125e6
+# Phase offsets from the original setup. Recalibrate for your array.
+DEFAULT_PHASES = (-24, -64.5, 132.88, 179.67)
+
 
 class doaMtsOverlay(Overlay):
     """
@@ -28,38 +32,23 @@ class doaMtsOverlay(Overlay):
     multiple RF DAC and ADC tiles to achieve latency alignment. This capability is key to enabling
     Massive MIMO, phased array RADAR applications and beamforming.
     """
-    def __init__(self, bitfile_name='doa_mts.bit', **kwargs):
-        """
-         This overlay class supports the MTS overlay.  It configures the PL gpio, internal memories,
-         PL-DRAM and DMA interfaces.  Additional helper methods are provided to: configure and verify
-         MTS, verify the DACRAM and read captured samples from the internal ADC
-         memories and the PL-DDR4 memory.  In addition to the bitfile_name, the active ADC and DAC
-         tiles must be provided to use in the MTS initialization.
-        """
-        board = os.getenv('BOARD') 
-        # Run lsmod command to get the loaded modules list
-        output = subprocess.check_output(['lsmod'])
-        # Check if "zocl" is present in the output
-        if b'zocl' in output:
-            # If present, remove the module using rmmod command
-            rmmod_output = subprocess.run(['rmmod', 'zocl'])
-            # Check return code
-            assert rmmod_output.returncode == 0, "Could not restart zocl. Please Shutdown All Kernels and then restart"
-            # If successful, load the module using modprobe command
-            modprobe_output = subprocess.run(['modprobe', 'zocl'])
-            assert modprobe_output.returncode == 0, "Could not restart zocl. It did not restart as expected"
-        else:
-            modprobe_output = subprocess.run(['modprobe', 'zocl'])
-            # Check return code
-            assert modprobe_output.returncode == 0, "Could not restart ZOCL!"
+    def __init__(self, bitfile_name=None, *, mixer_phases=DEFAULT_PHASES, **kwargs):
+        """Program the board, initialize clocks and synchronize four receivers."""
+        bitfile_name = resolve_binary_path(bitfile_name)
+        if np.shape(mixer_phases) != (4,) or not np.isfinite(mixer_phases).all():
+            raise ValueError("supply four mixer phases in degrees")
 
-        # xrfclk.set_ref_clks(lmk_freq = RFSOC4X2_LMK_FREQ, lmx_freq = RFSOC4X2_LMX_FREQ)
+        # Only use on an idle board. Active kernels can hold the driver open.
+        if b'zocl' in subprocess.check_output(['lsmod']):
+            subprocess.run(['rmmod', 'zocl'], check=True)
+        subprocess.run(['modprobe', 'zocl'], check=True)
+
         self.ACTIVE_DAC_TILES = RFSOC4X2_DAC_TILES
         self.ACTIVE_ADC_TILES = RFSOC4X2_ADC_TILES
 
         self.init_rf_clks()
         time.sleep(0.5)
-        super().__init__(resolve_binary_path(bitfile_name), **kwargs)
+        super().__init__(bitfile_name, **kwargs)
         
         self.xrfdc = self.usp_rf_data_converter_1       
         self.xrfdc.mts_dac_config.RefTile = DAC_REF_TILE  # DAC tile distributing reference clock
@@ -99,17 +88,20 @@ class doaMtsOverlay(Overlay):
         
         # ADC Capture Memories
         self.adc_capture = self.memdict_to_view("URAM_capture/axi_bram_ctrl_0")
-        self.adc_prod = self.memdict_to_view("URAM_prod/axi_bram_ctrl_0").view(np.int32)
-        self.adc_fifo = self.memdict_to_view("fifo_mat/axi_bram_ctrl_0").view(np.int32)
+        # Earlier overlays support raw capture only.
+        self.adc_prod = self.adc_fifo = None
+        if "URAM_prod/axi_bram_ctrl_0" in self.mem_dict:
+            self.adc_prod = self.memdict_to_view("URAM_prod/axi_bram_ctrl_0", "int32")
+        if "fifo_mat/axi_bram_ctrl_0" in self.mem_dict:
+            self.adc_fifo = self.memdict_to_view("fifo_mat/axi_bram_ctrl_0", "int32")
+        self._window = None
 
         # Reset GPIOs and bring to known state
         self.dac_enable.off()
         self.trig_cap.off() 
 
-        # self.mts_sync(adcTarget = -1, mixer_phase1=-96, mixer_phase2=-96, mixer_phase3=92, mixer_phase4=100)
-        self.mts_sync(mixer_phase1=-24, mixer_phase2=-64.5, mixer_phase3=132.88, mixer_phase4=179.67)
-        self.mts_sync(mixer_phase1=-24, mixer_phase2=-64.5, mixer_phase3=132.88, mixer_phase4=179.67)
-
+        for _ in range(2):
+            self.mts_sync(-1, *mixer_phases)
 
     def init_rf_clks(self, lmk_freq=RFSOC4X2_LMK_FREQ, lmx_freq=RFSOC4X2_LMX_FREQ):
         """Initialise the LMK and LMX clocks for the radio hierarchy.
@@ -148,18 +140,44 @@ class doaMtsOverlay(Overlay):
         buffer[0] = np.copy(self.adc_capture[0:len(buffer[0])])
 
     def prod_capture(self, buffer):
-        """ Captures samples from IQ prod and stores to internal memories """
-        # if not np.issubdtype(buffer.dtype, np.int64):
-        #     raise Exception("buffer not defined or np.int64!")
-        # self.trigger_capture()
-        buffer[0] = np.copy(self.adc_prod[0:len(buffer[0])])
+        """Read the product memory after an existing trigger."""
+        if self.adc_prod is None:
+            raise RuntimeError("this overlay has no product memory")
+        buffer[0] = self.adc_prod[:len(buffer[0])]
 
     def fifo_capture(self, buffer):
-        """ Captures samples from IQ prod, avg and stores to internal memories """
-        # if not np.issubdtype(buffer.dtype, np.int64):
-        #     raise Exception("buffer not defined or np.int64!")
-        # self.trigger_capture()
-        buffer[0] = np.copy(self.adc_fifo[0:len(buffer[0])])
+        """Read the matrix memory after an existing trigger."""
+        if self.adc_fifo is None:
+            raise RuntimeError("this overlay has no matrix memory")
+        buffer[0] = self.adc_fifo[:len(buffer[0])]
+
+    def capture_hybrid(self, window_log2=16, *, include_raw=False):
+        """Return 32 int32 matrix words and optionally the int16 raw buffer.
+
+        One trigger arms both memories. The average runs continuously, so
+        the raw capture and the matrix can span different samples.
+        """
+        if self.adc_fifo is None:
+            raise RuntimeError("use the hybrid bitstream in PS/python/wrapper")
+        if not isinstance(window_log2, (int, np.integer)) or not 0 <= window_log2 <= 24:
+            raise ValueError("window_log2 must be an integer from 0 to 24")
+
+        k = int(window_log2)
+        period = (2**k + 1) / SAMPLE_RATE
+        if self._window != k:
+            self.control.gpio_control.axi_gpio_win_len.channel1[0:5].write(k)
+            # win_avg latches k at a window boundary. At startup the
+            # preceding window can be as long as 2**24 samples.
+            previous = 24 if self._window is None else self._window
+            time.sleep((2**previous + 1) / SAMPLE_RATE + period + 0.001)
+            self._window = k
+
+        self.trigger_capture()
+        # No completion register. Allow both slots and the raw RAM to fill.
+        time.sleep(max(3 * period, 65536 / SAMPLE_RATE) + 0.001)
+        matrix = np.copy(self.adc_fifo[32:64])
+        raw = np.copy(self.adc_capture) if include_raw else None
+        return matrix, raw
 
     def mts_sync(self, adcTarget=-1, mixer_phase1=0.0, mixer_phase2=0.0, mixer_phase3=0.0, mixer_phase4=0.0):
         """
@@ -275,12 +293,15 @@ class doaMtsOverlay(Overlay):
         custom_data = AlignedCaptureSamples[0]
         return custom_data
         
-def resolve_binary_path(bitfile_name):
-    """ this helper function is necessary to locate the bit file during overlay loading"""
-    if os.path.isfile(bitfile_name):
-        return bitfile_name
-    elif os.path.isfile(os.path.join(MODULE_PATH, bitfile_name)):
-        return os.path.join(MODULE_PATH, bitfile_name)
-    else:
-        raise FileNotFoundError(f'Cannot find {bitfile_name}.')
-# -------------------------------------------------------------------------------------------------
+
+def resolve_binary_path(bitfile_name=None):
+    """Prefer the bundled pair by default. Honor explicit legacy paths."""
+    if bitfile_name is None:
+        bitfile_name = os.path.join(MODULE_PATH, "doa_mts.bit")
+    path = os.fspath(bitfile_name)
+    if not os.path.isfile(path):
+        path = os.path.join(MODULE_PATH, path)
+    for required in (path, os.path.splitext(path)[0] + ".hwh"):
+        if not os.path.isfile(required):
+            raise FileNotFoundError(required)
+    return os.path.abspath(path)

@@ -3,26 +3,44 @@
 # SPDX-License-Identifier: MIT
 # ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- --
 
-all: block_design bitstream check_timing handoff
-	@echo
-	@tput setaf 2 ; echo "Built overlays successfully!!"; tput sgr0;
-	@echo
+VIVADO ?= vivado
+JOBS ?= 4
+GHDL ?= ghdl
+IVERILOG ?= iverilog
+VVP ?= vvp
+# The Vivado X_INTERFACE_INFO attributes are declared in the architectures.
+GHDL_FLAGS = --std=08 -frelaxed-rules -Wno-specs
+WINDOWS ?= 0 2 5
+VHDL = src/cmpy_0.vhd src/iq_prod.vhd src/win_avg.vhd
+RTL = $(VHDL) src/ADCRAMcapture.v src/DACRAMstreamer.v
 
-# board_files:
-# 	wget "https://www.realdigital.org/downloads/9d2af32116d5420d25da904f6a06bb1f.zip" --no-check-certificate -O bf.zip && \
-# 	unzip bf.zip -d board_files && rm bf.zip
+.DELETE_ON_ERROR:
+.PHONY: all block_design bitstream check_timing handoff test clean
+all: handoff
 
-block_design:
-	vivado -mode batch -source build.tcl
+block_design: build/vivado/doa_mts.xpr
 
-bitstream:
-	vivado -mode batch -source build_bitstream.tcl -notrace -tclargs doa_mts
+build/vivado/doa_mts.xpr: build.tcl doa_mts.tcl $(RTL) xdc/doa_mts.xdc
+	$(VIVADO) -mode batch -source build.tcl -notrace
 
-check_timing:
-	vivado -mode batch -source check_timing.tcl -notrace -tclargs doa_mts
+bitstream: block_design
+	$(VIVADO) -mode batch -source build_bitstream.tcl -notrace -tclargs $(JOBS)
 
-handoff:
-	vivado -mode batch -source handoff.tcl -notrace -tclargs doa_mts
+check_timing: bitstream
+	tclsh check_timing.tcl
+
+handoff: check_timing
+	$(VIVADO) -mode batch -source handoff.tcl -notrace
+
+test:
+	mkdir -p build/sim
+	cd build/sim && $(GHDL) -a $(GHDL_FLAGS) $(addprefix ../../,$(VHDL)) ../../../tests/datapath_tb.vhd
+	cd build/sim && $(GHDL) -e $(GHDL_FLAGS) datapath_tb
+	cd build/sim && for k in $(WINDOWS); do \
+		$(GHDL) -r $(GHDL_FLAGS) datapath_tb -gk=$$k --assert-level=error || exit 1; \
+	done
+	$(IVERILOG) -g2012 -Wall -s capture_tb -o build/sim/capture src/ADCRAMcapture.v ../tests/capture_tb.sv
+	$(VVP) build/sim/capture
 
 clean:
-	rm -rf doa_mts myproj .srcs .gen *.jou *.log NA .Xil 
+	rm -rf build/vivado build/overlay build/sim .Xil

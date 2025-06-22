@@ -1,19 +1,16 @@
-%% RAW
-load('raw.mat')
-channels = 8;    
-len = round(length(raw_d)/channels);
-raw = zeros(channels, len);
-% data_ = data2(1:len*channels);
-for i=1:channels
-    raw(i, :) = raw_d(i:channels:end);
+% Read Python captures in the current directory and print angles in degrees.
+raw = load('raw.mat', 'raw_d');
+matrix = load('avg.mat', 'avg');
+raw_d = raw.raw_d;
+
+% Older exports used interleaved I0,Q0,...,I3,Q3 words.
+if isvector(raw_d) && isreal(raw_d)
+    words = reshape(double(raw_d), 8, []);
+    raw_d = complex(words(1:2:end,:), words(2:2:end,:));
 end
 
-rawc = double(raw);
-idd = 1;
-
-for n=1:2:channels
-    rawData(:, idd) = rawc(n,:) - 1i*rawc(n+1,:);
-    idd = idd + 1;
-end
-%% AVG
-load('avg.mat')
+angles = IMS_dsp(raw_d, matrix.avg);
+disp('Raw I/Q, MVDR and MUSIC (degrees)')
+disp(angles.raw)
+disp('FPGA covariance, MVDR and MUSIC (degrees)')
+disp(angles.avg)

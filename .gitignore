@@ -1,2 +1,12 @@
-/PL/myproj
+/PL/myproj/
+/PL/doa_mts/
+/PL/build/
+/PL/.Xil/
 *.log
+*.jou
+*.asv
+*.pyc
+__pycache__/
+.ipynb_checkpoints/
+raw.mat
+avg.mat

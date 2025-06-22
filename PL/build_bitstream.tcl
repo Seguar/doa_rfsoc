@@ -3,20 +3,25 @@
 # SPDX-License-Identifier: MIT
 # ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- --
 
-set overlay_name [lindex $argv 0]
-set design_name [lindex $argv 0]
-
-# Open project
-open_project ./${overlay_name}/${overlay_name}.xpr
-open_bd_design ./${overlay_name}/${overlay_name}.srcs/sources_1/bd/${design_name}/${design_name}.bd
-
-# Add top wrapper and xdc files
-make_wrapper -files [get_files ./${overlay_name}/${overlay_name}.srcs/sources_1/bd/${design_name}/${design_name}.bd] -top
-add_files -norecurse ./${overlay_name}/${overlay_name}.gen/sources_1/bd/${design_name}/hdl/${design_name}_wrapper.vhd
-set_property top ${design_name}_wrapper [current_fileset]
-update_compile_order -fileset sources_1
-
-# Call implement
-launch_runs impl_1 -to_step write_bitstream -jobs 12
-wait_on_run impl_1
-
+open_project build/vivado/doa_mts.xpr
+set jobs [lindex $argv 0]
+if {![string is integer -strict $jobs] || $jobs < 1} {
+    error "Supply a positive number of Vivado jobs"
+}
+set synth [get_runs synth_1]
+if {[get_property PROGRESS $synth] ne "100%"} {
+    launch_runs synth_1 -jobs $jobs
+    wait_on_run synth_1
+    if {[get_property PROGRESS $synth] ne "100%"} {
+        error "Synthesis failed. See [get_property DIRECTORY $synth]"
+    }
+}
+if {[get_property PROGRESS [get_runs impl_1]] ne "100%"} {
+    launch_runs impl_1 -to_step write_bitstream -jobs $jobs
+    wait_on_run impl_1
+}
+set run [get_runs impl_1]
+if {[get_property PROGRESS $run] ne "100%" ||
+    ![file isfile build/vivado/doa_mts.runs/impl_1/doa_mts_wrapper.bit]} {
+    error "Implementation failed. See [get_property DIRECTORY $run]"
+}

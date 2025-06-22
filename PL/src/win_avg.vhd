@@ -74,7 +74,9 @@ begin
   process (aclk)
   begin
     if rising_edge(aclk) then
-      -- TODO rewrite this:
+      -- Drive the fractional guard bits and the four omitted imaginary
+      -- powers to zero on every clock, including after synthesis.
+      iq_data_i_s <= (others => EMPTY_IQ_DATA_EXT);
       iq_data_i_s(0).real(bits * 2 - 1 downto bits) <= signed(axis_di(bits - 1 downto 0));
       iq_data_i_s(1).real(bits * 2 - 1 downto bits) <= signed(axis_di(bits * 2 - 1 downto bits));
       iq_data_i_s(1).imag(bits * 2 - 1 downto bits) <= signed(axis_di(bits * 3 - 1 downto bits * 2));
